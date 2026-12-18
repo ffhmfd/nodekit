@@ -160,6 +160,20 @@ func (c *Client) Zones(ctx context.Context) ([]Zone, error) {
 	}
 	return nil, errors.New("Cloudflare pagination limit exceeded")
 }
+
+// ZoneID restricts a challenge to the exact zone discovered by SOA lookup.
+func (c *Client) ZoneID(ctx context.Context, name string) (string, error) {
+	var zones []Zone
+	pages, err := c.request(ctx, "GET", "/zones?name="+url.QueryEscape(name)+"&per_page=50", nil, &zones)
+	if err != nil {
+		return "", err
+	}
+	if pages > 1 || len(zones) != 1 || !strings.EqualFold(zones[0].Name, name) || !idRE.MatchString(zones[0].ID) {
+		return "", errors.New("Cloudflare zone missing or ambiguous; check zone access")
+	}
+	return zones[0].ID, nil
+}
+
 func recordPath(zone, id string) (string, error) {
 	if !idRE.MatchString(zone) || (id != "" && !idRE.MatchString(id)) {
 		return "", errors.New("invalid Cloudflare resource ID")

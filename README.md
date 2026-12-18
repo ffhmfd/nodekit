@@ -28,7 +28,7 @@ Linux VPS 节点管理工具：Bash 安装入口、Go 中文向导和独立 miho
 
 ```bash
 bash scripts/build.sh test ./...
-bash scripts/package.sh v0.6.0
+bash scripts/package.sh v0.6.1
 ```
 
 构建缓存和发布包默认存于源码目录的上一级，分别为 `cache/`、`modules/`、`tmp/`、`dist/`。可以设置 `NODEKIT_BUILD_ROOT`。本项目开发优先在 VPS 的专用临时目录进行构建。
@@ -42,9 +42,9 @@ bash scripts/package.sh v0.6.0
 repo=ffhmfd/nodekit
 curl -fLsS --proto '=https' --proto-redir '=https' "https://github.com/$repo/releases/latest/download/install.sh" -o install.sh
 sudo bash install.sh --repo "$repo"
-# 可用 --version v0.6.0 固定版本。
+# 可用 --version v0.6.1 固定版本。
 # 离线安装仍支持：
-sudo bash install.sh --file nodekit-v0.6.0-linux-amd64.tar.gz --sha256 <可信的SHA256>
+sudo bash install.sh --file nodekit-v0.6.1-linux-amd64.tar.gz --sha256 <可信的SHA256>
 sudo nodekit setup
 ```
 
@@ -81,6 +81,12 @@ sudo nodekit init --config /etc/nodekit/bootstrap.json \
 ```
 
 首次 ACME 测试可使用 `--staging`，其证书不被普通客户端信任；正式部署使用生产 CA。也可用 `--certificate` 和 `--key` 导入已有匹配域名的证书，未配置 DNS 凭据时需自行续期。
+
+**DNS-01 网络要求。** 首次签发、`setup --resume`、手动和后台续期默认先用 UDP 查询递归及权威 DNS。UDP 超时、网络或主机不可达、连接被拒绝或响应截断时，在同一订单内向同一地址用 TCP 重查一次。请允许访问权威服务器的 TCP/53；公共 DNS 解析正常仍可能遇到权威 DNS 不通。日志中的 `TCP retry: response` 只表示收到了响应，仍须等所有权威服务器返回匹配的 TXT。`NXDOMAIN`、记录缺失或值不匹配会继续等待传播。
+
+**从强制 TCP 迁移。** 已有 `LEGO_EXPERIMENTAL_DNS_TCP_ONLY=true` 仍会跳过 UDP，升级无需调整，也无需重新申请证书。希望恢复自动模式时，先确认已升级，再取消 CLI 环境中该变量；若管理服务也配置了该变量，只移除对应 systemd 覆盖文件中的这一项，保留其他设置，执行 `systemctl daemon-reload` 和 `systemctl restart nodekit-manager`。下一次正常续期即使用自动模式。
+
+若创建 TXT 后取消任务，NodeKit 会停止网络请求，临时记录可能留在 Cloudflare。看到 `temporary TXT cleanup failed` 时，先确认没有其他验证任务，再到 Cloudflare 的 DNS 记录页面，按域名和创建时间核对 `_acme-challenge`（有 CNAME 委派时查看最终目标），只删除确认属于该次失败验证的 TXT。无法确认时保留记录，不要批量删除或删除 CNAME。
 
 ### 橙云订阅 + IP 直连（v0.1.1）
 

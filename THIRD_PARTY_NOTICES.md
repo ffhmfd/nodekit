@@ -25,7 +25,9 @@ Direct dependencies:
 
 | Module | Version | License / source |
 |---|---|---|
+| github.com/cenkalti/backoff/v4 | v4.3.0 | MIT — https://github.com/cenkalti/backoff |
 | github.com/go-acme/lego/v4 | v4.26.0 | MIT — https://github.com/go-acme/lego |
+| github.com/miekg/dns | v1.1.68 | BSD-3-Clause — https://github.com/miekg/dns |
 | golang.org/x/sys | v0.37.0 | BSD-3-Clause — https://go.googlesource.com/sys |
 | gopkg.in/yaml.v3 | v3.0.1 | MIT and Apache-2.0 notices — https://github.com/go-yaml/yaml/tree/v3.0.1 |
 | modernc.org/sqlite | v1.44.3 | BSD-3-Clause; SQLite public-domain notices — https://gitlab.com/cznic/sqlite |

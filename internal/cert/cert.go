@@ -13,16 +13,20 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"github.com/go-acme/lego/v4/certificate"
-	"github.com/go-acme/lego/v4/lego"
-	"github.com/go-acme/lego/v4/providers/dns/cloudflare"
-	"github.com/go-acme/lego/v4/registration"
 	"net/http"
-	"nodekit/internal/model"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/go-acme/lego/v4/acme/api"
+	"github.com/go-acme/lego/v4/certificate"
+	"github.com/go-acme/lego/v4/lego"
+	legocf "github.com/go-acme/lego/v4/providers/dns/cloudflare"
+	"github.com/go-acme/lego/v4/registration"
+
+	"nodekit/internal/cloudflare"
+	"nodekit/internal/model"
 )
 
 type Bundle struct {
@@ -45,10 +49,16 @@ func (a *account) GetEmail() string                        { return a.Email }
 func (a *account) GetRegistration() *registration.Resource { return a.Registration }
 func (a *account) GetPrivateKey() crypto.PrivateKey        { return a.key }
 
-type boundTransport struct{ ctx context.Context }
+type boundTransport struct {
+	ctx  context.Context
+	base http.RoundTripper
+}
 
 func (t boundTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return http.DefaultTransport.RoundTrip(r.WithContext(t.ctx))
+	if err := t.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(r.WithContext(t.ctx))
 }
 func Validate(b Bundle, domain string, now time.Time) error {
 	pair, e := tls.X509KeyPair(b.Certificate, b.PrivateKey)
@@ -151,6 +161,16 @@ func Load(root, id string) (Bundle, error) {
 	return Bundle{b, k, leaf.NotAfter}, nil
 }
 func (ACME) Obtain(ctx context.Context, o Options) (Bundle, error) {
+	return obtain(ctx, o, newDNSResolver(), legocf.NewDefaultConfig(), http.DefaultTransport)
+}
+
+func obtain(ctx context.Context, o Options, resolver *dnsResolver, dns *legocf.Config, transport http.RoundTripper) (Bundle, error) {
+	if err := ctx.Err(); err != nil {
+		return Bundle{}, err
+	}
+	if dns.TTL < 120 || dns.PollingInterval <= 0 || dns.PropagationTimeout <= 0 {
+		return Bundle{}, errors.New("invalid Cloudflare DNS-01 TTL or timing settings")
+	}
 	if !model.ValidDomain(o.Domain) || o.Email == "" || o.TokenFile == "" {
 		return Bundle{}, errors.New("domain, email and token file required")
 	}
@@ -211,21 +231,14 @@ func (ACME) Obtain(ctx context.Context, o Options) (Bundle, error) {
 	}
 	cfg := lego.NewConfig(a)
 	cfg.CADirURL = o.DirectoryURL
-	cfg.HTTPClient = &http.Client{Transport: boundTransport{ctx}, Timeout: 30 * time.Second}
-	client, e := lego.NewClient(cfg)
-	if e != nil {
-		return Bundle{}, errors.New("ACME client initialization failed")
+	cfg.HTTPClient = &http.Client{Transport: boundTransport{ctx, transport}, Timeout: 30 * time.Second}
+	var kid string
+	if a.Registration != nil {
+		kid = a.Registration.URI
 	}
-	dns := cloudflare.NewDefaultConfig()
-	dns.AuthToken = secret
-	dns.ZoneToken = secret
-	dns.HTTPClient = cfg.HTTPClient
-	provider, e := cloudflare.NewDNSProviderConfig(dns)
+	core, e := api.New(cfg.HTTPClient, cfg.UserAgent, cfg.CADirURL, kid, a.key)
 	if e != nil {
-		return Bundle{}, errors.New("DNS provider initialization failed")
-	}
-	if e = client.Challenge.SetDNS01Provider(provider); e != nil {
-		return Bundle{}, e
+		return Bundle{}, issuanceError(ctx, e, "ACME client initialization failed")
 	}
 	save := func() error {
 		b, e := json.Marshal(a)
@@ -242,17 +255,25 @@ func (ACME) Obtain(ctx context.Context, o Options) (Bundle, error) {
 		return Bundle{}, e
 	}
 	if a.Registration == nil {
-		a.Registration, e = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+		a.Registration, e = registration.NewRegistrar(core, a).Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
 		if e != nil {
-			return Bundle{}, errors.New("ACME registration failed; check connectivity and email")
+			return Bundle{}, issuanceError(ctx, e, "ACME registration failed; check connectivity and email")
 		}
 		if e = save(); e != nil {
 			return Bundle{}, e
 		}
 	}
-	result, e := client.Certificate.Obtain(certificate.ObtainRequest{Domains: []string{o.Domain}, Bundle: true})
+	// lego's precheck hook runs after the provider has already looked up
+	// CNAME and SOA. Attach our resolver at the public certifier boundary.
+	cf := &cloudflare.Client{Token: secret, HTTP: &http.Client{
+		Transport: transport, Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+	solver := &dnsSolver{ctx: ctx, core: core, client: cf, resolver: resolver, config: dns, domain: o.Domain}
+	issuer := certificate.NewCertifier(core, solver, certificate.CertifierOptions(cfg.Certificate))
+	result, e := issuer.Obtain(certificate.ObtainRequest{Domains: []string{o.Domain}, Bundle: true})
 	if e != nil {
-		return Bundle{}, errors.New("DNS-01 issuance failed; check DNS permissions, propagation and CA limits")
+		return Bundle{}, issuanceError(ctx, e, "DNS-01 issuance failed; check DNS permissions, propagation and CA limits")
 	}
 	b := Bundle{Certificate: result.Certificate, PrivateKey: result.PrivateKey}
 	if e = Validate(b, o.Domain, time.Now()); e != nil {
